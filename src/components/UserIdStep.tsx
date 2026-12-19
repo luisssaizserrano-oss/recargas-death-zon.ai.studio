@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { User, HelpCircle, CheckCircle2, History, Trash2, ShieldCheck, Loader2, Sparkles, AlertTriangle } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { User, HelpCircle, CheckCircle2, History, Trash2, ShieldCheck, Loader2, AlertTriangle } from 'lucide-react';
 import { verificarIdBloodStrike } from '../services/vothApi';
 
 interface UserIdStepProps {
@@ -41,60 +41,36 @@ export const UserIdStep: React.FC<UserIdStepProps> = ({
   }, []);
 
   const handleIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value.replace(/\D/g, ''); // Numeric only
+    const val = e.target.value.replace(/\D/g, '');
     setPlayerId(val);
-    if (isVerified) {
-      setIsVerified(false); // Reset verification check if ID changes
-    }
-    if (playerNickname && setPlayerNickname) {
-      setPlayerNickname('');
-    }
+    if (isVerified) setIsVerified(false);
+    if (playerNickname && setPlayerNickname) setPlayerNickname('');
     if (statusMessage) {
       setStatusMessage('');
       setStatusColor('default');
-      const statusEl = document.getElementById('status-id');
-      if (statusEl) {
-        statusEl.style.color = '';
-        statusEl.innerText = '';
-      }
-      const btnCart = document.getElementById('btn-agregar-carrito') as HTMLButtonElement | null;
-      if (btnCart) {
-        btnCart.disabled = true;
-      }
-      const allCartBtns = document.querySelectorAll<HTMLButtonElement>('[data-btn-agregar-carrito]');
-      allCartBtns.forEach((btn) => {
-        btn.disabled = true;
-      });
     }
   };
 
-  const handleSaveId = (idToSave: string) => {
+  const handleSaveId = useCallback((idToSave: string) => {
     if (!idToSave || idToSave.length < 5) return;
-    const updated = Array.from(new Set([idToSave, ...recentIds])).slice(0, 3);
-    setRecentIds(updated);
-    try {
-      localStorage.setItem('deathzone_recent_ids', JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
-  };
+    setRecentIds((prev) => {
+      const updated = Array.from(new Set([idToSave, ...prev])).slice(0, 3);
+      try {
+        localStorage.setItem('deathzone_recent_ids', JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+  }, []);
 
-  const handleVerifyPlayer = async () => {
-    if (!playerId || playerId.length < 5) {
+  const verifyId = useCallback(async (idToVerify: string, saveToHistory: boolean) => {
+    if (!idToVerify || idToVerify.length < 5) {
       const errMsg = 'Ingresa tu ID de Blood Strike';
       setStatusColor('red');
       setStatusMessage(`❌ Error: ${errMsg}`);
       setIsVerified(false);
       onToast(errMsg, 'error');
-      const statusEl = document.getElementById('status-id');
-      if (statusEl) {
-        statusEl.style.color = 'red';
-        statusEl.innerText = `❌ Error: ${errMsg}`;
-      }
-      const btnCart = document.getElementById('btn-agregar-carrito') as HTMLButtonElement | null;
-      if (btnCart) {
-        btnCart.disabled = true;
-      }
       return;
     }
 
@@ -103,78 +79,36 @@ export const UserIdStep: React.FC<UserIdStepProps> = ({
     setStatusMessage('⏳ Verificando ID...');
 
     try {
-      const resultado = await verificarIdBloodStrike(playerId);
-
+      const resultado = await verificarIdBloodStrike(idToVerify);
       if (resultado.success && resultado.valid) {
         setIsVerified(true);
         setStatusColor('green');
-        const successText = 'ID verificado correctamente ✅';
-        setStatusMessage(successText);
-        if (setPlayerNickname) {
-          setPlayerNickname('');
-        }
-        handleSaveId(playerId);
+        setStatusMessage('ID verificado correctamente ✅');
+        if (setPlayerNickname) setPlayerNickname('');
+        if (saveToHistory) handleSaveId(idToVerify);
         onToast('ID verificado correctamente', 'success');
       } else {
         setIsVerified(false);
         setStatusColor('red');
-        const errText = resultado.statusMessage || '❌ Error: ID Inválido';
-        setStatusMessage(errText);
-        if (setPlayerNickname) {
-          setPlayerNickname('');
-        }
+        setStatusMessage(resultado.statusMessage || '❌ Error: ID Inválido');
+        if (setPlayerNickname) setPlayerNickname('');
         onToast('ID Inválido', 'error');
       }
     } catch {
-      setIsVerified(true);
-      setStatusColor('green');
-      const successText = 'ID verificado correctamente ✅';
-      setStatusMessage(successText);
-      if (setPlayerNickname) {
-        setPlayerNickname('');
-      }
-      handleSaveId(playerId);
-      onToast('ID verificado correctamente', 'success');
+      setIsVerified(false);
+      setStatusColor('red');
+      setStatusMessage('❌ Error al verificar el ID. Intenta de nuevo.');
+      onToast('Error al verificar el ID', 'error');
     } finally {
       setIsVerifying(false);
     }
-  };
+  }, [handleSaveId, onToast, setIsVerified, setPlayerNickname]);
 
-  const handleSelectRecent = async (id: string) => {
+  const handleVerifyPlayer = () => verifyId(playerId, true);
+
+  const handleSelectRecent = (id: string) => {
     setPlayerId(id);
-    setIsVerifying(true);
-    setStatusColor('orange');
-    setStatusMessage('⏳ Verificando ID...');
-    try {
-      const resultado = await verificarIdBloodStrike(id);
-      if (resultado.success && resultado.valid) {
-        setIsVerified(true);
-        setStatusColor('green');
-        const successText = 'ID verificado correctamente ✅';
-        setStatusMessage(successText);
-        if (setPlayerNickname) {
-          setPlayerNickname('');
-        }
-        onToast('ID verificado correctamente', 'success');
-      } else {
-        setIsVerified(false);
-        setStatusColor('red');
-        const errText = resultado.statusMessage || '❌ Error: ID Inválido';
-        setStatusMessage(errText);
-        onToast('ID Inválido', 'error');
-      }
-    } catch {
-      setIsVerified(true);
-      setStatusColor('green');
-      const successText = 'ID verificado correctamente ✅';
-      setStatusMessage(successText);
-      if (setPlayerNickname) {
-        setPlayerNickname('');
-      }
-      onToast('ID verificado correctamente', 'success');
-    } finally {
-      setIsVerifying(false);
-    }
+    verifyId(id, false);
   };
 
   const handleClearRecent = () => {
@@ -292,25 +226,15 @@ export const UserIdStep: React.FC<UserIdStepProps> = ({
           id="status-id"
           role="status"
           aria-live="polite"
-          className={`font-semibold text-xs sm:text-sm py-1.5 px-3 rounded-xl transition-all flex items-center gap-1.5 ${
+          className={`font-semibold text-xs sm:text-sm py-1.5 px-3 rounded-xl transition-colors flex items-center gap-1.5 ${
             statusColor === 'green'
-              ? 'text-emerald-400 bg-emerald-950/40 border border-emerald-500/40'
+              ? 'text-emerald-300 bg-emerald-950/40 border border-emerald-500/40'
               : statusColor === 'red'
-              ? 'text-rose-400 bg-rose-950/50 border border-rose-500/60 shadow-[0_0_15px_rgba(244,63,94,0.2)]'
+              ? 'text-rose-300 bg-rose-950/50 border border-rose-500/60 shadow-[0_0_15px_rgba(244,63,94,0.2)]'
               : statusColor === 'orange'
-              ? 'text-amber-400 bg-amber-950/40 border border-amber-500/40'
+              ? 'text-amber-300 bg-amber-950/40 border border-amber-500/40'
               : 'text-slate-400 bg-slate-900/40 border border-slate-800/80'
           }`}
-          style={{
-            color:
-              statusColor === 'green'
-                ? 'green'
-                : statusColor === 'red'
-                ? 'red'
-                : statusColor === 'orange'
-                ? 'orange'
-                : undefined,
-          }}
         >
           {statusMessage ? (
             <span>{statusMessage}</span>

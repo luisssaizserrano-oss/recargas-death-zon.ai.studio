@@ -1,16 +1,23 @@
-import React, { useState, Suspense, lazy, useEffect } from 'react';
-import { PackageItem, CartItem } from './types';
+import React, { useState, Suspense, lazy, useEffect, useMemo, useCallback, useRef } from 'react';
+import { PackageItem, CartItem, ReceiptData } from './types';
 import { Header } from './components/Header';
 import { UserIdStep } from './components/UserIdStep';
 import { CouponSection } from './components/CouponSection';
 import { PackageGrid } from './components/PackageGrid';
 import { CartDrawer } from './components/CartDrawer';
 import { Toast } from './components/Toast';
-import { VALID_COUPONS, calculateCartTotals, formatBs, formatUsd, WHATSAPP_NUMBER, getPackageCartLimit } from './data/packages';
+import { VALID_COUPONS, calculateCartTotals, getPackageCartLimit } from './data/packages';
+import {
+  buildWhatsAppOrderMessage,
+  buildWhatsAppUrl,
+  copyReceiptImageToClipboard,
+  isValidReference,
+} from './utils/receiptShare';
 import { Gamepad2, ShieldCheck, MessageSquareText, Clock, Headphones, CheckCircle2, ArrowRight, ShoppingCart } from 'lucide-react';
 
 // Lazy load non-critical components to minimize initial JS payload, prevent request chaining and improve LCP
 const UserIdModal = lazy(() => import('./components/UserIdModal').then((m) => ({ default: m.UserIdModal })));
+const WhatsAppSendModal = lazy(() => import('./components/WhatsAppSendModal').then((m) => ({ default: m.WhatsAppSendModal })));
 const PagoMovilStep = lazy(() => import('./components/PagoMovilStep').then((m) => ({ default: m.PagoMovilStep })));
 const OrderSummary = lazy(() => import('./components/OrderSummary').then((m) => ({ default: m.OrderSummary })));
 
@@ -20,6 +27,10 @@ export default function App() {
   const [isVerified, setIsVerified] = useState<boolean>(false);
   const [selectedPackage, setSelectedPackage] = useState<PackageItem | null>(null);
   const [referenceNumber, setReferenceNumber] = useState<string>('');
+  const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const receiptUrlRef = useRef<string | null>(null);
+  const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState<boolean>(false);
+  const [receiptCopiedOnOpen, setReceiptCopiedOnOpen] = useState<boolean>(false);
 
   // Shopping Cart State (persisted in localStorage)
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -83,9 +94,29 @@ export default function App() {
     }
   }, []);
 
-  const showToast = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
+  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToast({ message, type });
-  };
+  }, []);
+
+  const closeToast = useCallback(() => {
+    setToast({ message: null, type: 'success' });
+  }, []);
+
+  const handleReceiptChange = useCallback((nextReceipt: ReceiptData | null) => {
+    if (receiptUrlRef.current && receiptUrlRef.current !== nextReceipt?.previewUrl) {
+      URL.revokeObjectURL(receiptUrlRef.current);
+    }
+    receiptUrlRef.current = nextReceipt?.previewUrl ?? null;
+    setReceipt(nextReceipt);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (receiptUrlRef.current) {
+        URL.revokeObjectURL(receiptUrlRef.current);
+      }
+    };
+  }, []);
 
   const handleSelectPackage = (pkg: PackageItem) => {
     if (!isVerified) {
@@ -231,15 +262,68 @@ export default function App() {
   };
 
   const discountPercent = appliedCoupon ? appliedCoupon.percent : 0;
-  const effectiveCart: CartItem[] =
-    cart.length > 0
-      ? cart
-      : selectedPackage
-      ? [{ packageItem: selectedPackage, quantity: 1 }]
-      : [];
+  const effectiveCart = useMemo<CartItem[]>(() => {
+    if (cart.length > 0) return cart;
+    if (selectedPackage) return [{ packageItem: selectedPackage, quantity: 1 }];
+    return [];
+  }, [cart, selectedPackage]);
 
-  const cartTotals = calculateCartTotals(effectiveCart, discountPercent);
+  const cartTotals = useMemo(
+    () => calculateCartTotals(effectiveCart, discountPercent),
+    [effectiveCart, discountPercent]
+  );
   const hasItems = effectiveCart.length > 0;
+  const isRefValid = isValidReference(referenceNumber);
+
+  const orderMessage = useMemo(
+    () =>
+      buildWhatsAppOrderMessage({
+        playerId,
+        playerNickname,
+        isVerified,
+        effectiveCart,
+        totals: cartTotals,
+        referenceNumber,
+        appliedCoupon,
+        hasReceipt: Boolean(receipt),
+      }),
+    [playerId, playerNickname, isVerified, effectiveCart, cartTotals, referenceNumber, appliedCoupon, receipt]
+  );
+
+  const whatsappUrl = useMemo(() => buildWhatsAppUrl(orderMessage), [orderMessage]);
+
+  const handleOpenWhatsAppSend = useCallback(async () => {
+    if (!playerId || playerId.trim().length < 5) {
+      showToast('Ingresa tu ID de Usuario en el Paso 1', 'error');
+      document.getElementById('step-1')?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+    if (!isVerified) {
+      showToast('Por favor verifica tu ID de Usuario en el Paso 1 antes de continuar', 'error');
+      document.getElementById('step-1')?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+    if (!hasItems) {
+      showToast('Selecciona al menos un paquete en el Paso 2', 'error');
+      document.getElementById('step-2')?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+    if (!isRefValid) {
+      showToast('El N° de Referencia de Pago Móvil debe tener exactamente 6 dígitos (Paso 3)', 'error');
+      document.getElementById('step-3')?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+
+    let copied = false;
+    if (receipt) {
+      copied = await copyReceiptImageToClipboard(receipt);
+    }
+    setReceiptCopiedOnOpen(copied);
+    setIsWhatsAppModalOpen(true);
+    if (copied) {
+      showToast('¡Captura copiada! Pégala en el chat de WhatsApp al abrirlo.', 'success');
+    }
+  }, [playerId, isVerified, hasItems, isRefValid, receipt, showToast]);
 
   return (
     <div className="relative min-h-screen bg-[#040812] text-white flex flex-col font-sans selection:bg-cyan-500 selection:text-black overflow-x-hidden pb-16 lg:pb-6">
@@ -267,7 +351,7 @@ export default function App() {
         <Toast
           message={toast.message}
           type={toast.type}
-          onClose={() => setToast({ message: null, type: 'success' })}
+          onClose={closeToast}
         />
 
         {/* User ID Guide Modal - Only loaded & mounted when opened */}
@@ -276,6 +360,22 @@ export default function App() {
             <UserIdModal
               isOpen={isGuideOpen}
               onClose={() => setIsGuideOpen(false)}
+            />
+          </Suspense>
+        )}
+
+        {/* WhatsApp Send Modal - Handles direct chat + screenshot clipboard/share */}
+        {isWhatsAppModalOpen && (
+          <Suspense fallback={null}>
+            <WhatsAppSendModal
+              isOpen={isWhatsAppModalOpen}
+              onClose={() => setIsWhatsAppModalOpen(false)}
+              whatsappUrl={whatsappUrl}
+              orderMessage={orderMessage}
+              referenceNumber={referenceNumber}
+              receipt={receipt}
+              copiedOnOpen={receiptCopiedOnOpen}
+              onToast={showToast}
             />
           </Suspense>
         )}
@@ -415,6 +515,8 @@ export default function App() {
               cart={cart}
               referenceNumber={referenceNumber}
               setReferenceNumber={setReferenceNumber}
+              receipt={receipt}
+              onReceiptChange={handleReceiptChange}
               appliedCoupon={appliedCoupon}
               onToast={showToast}
               stepNumber={3}
@@ -438,10 +540,11 @@ export default function App() {
               selectedPackage={selectedPackage}
               cart={cart}
               referenceNumber={referenceNumber}
+              receipt={receipt}
               appliedCoupon={appliedCoupon}
               stepNumber={4}
-              onToast={showToast}
               onOpenCart={() => setIsCartOpen(true)}
+              onSendWhatsApp={handleOpenWhatsAppSend}
             />
           </Suspense>
 
@@ -537,7 +640,7 @@ export default function App() {
                   <span>Ver Paquetes</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
-              ) : !referenceNumber.trim() ? (
+              ) : !isRefValid ? (
                 <button
                   type="button"
                   onClick={() => document.getElementById('step-3')?.scrollIntoView({ behavior: 'smooth' })}
@@ -551,65 +654,7 @@ export default function App() {
                 <button
                   type="button"
                   aria-label="Finalizar compra y enviar comprobante por WhatsApp"
-                  onClick={() => {
-                    if (!playerId || playerId.trim().length < 5) {
-                      showToast('Ingresa tu ID de Usuario en el Paso 1', 'error');
-                      document.getElementById('step-1')?.scrollIntoView({ behavior: 'smooth' });
-                      return;
-                    }
-                    if (!isVerified) {
-                      showToast('Por favor verifica tu ID de Usuario en el Paso 1 antes de continuar', 'error');
-                      document.getElementById('step-1')?.scrollIntoView({ behavior: 'smooth' });
-                      return;
-                    }
-                    if (!hasItems) {
-                      showToast('Selecciona al menos un paquete en el Paso 2', 'error');
-                      document.getElementById('step-2')?.scrollIntoView({ behavior: 'smooth' });
-                      return;
-                    }
-                    if (!referenceNumber || referenceNumber.trim().length < 3) {
-                      showToast('Ingresa tu N° de Referencia en el Paso 3 (Pago)', 'error');
-                      document.getElementById('step-3')?.scrollIntoView({ behavior: 'smooth' });
-                      return;
-                    }
-
-                    let itemsList = '';
-                    if (effectiveCart.length === 1 && effectiveCart[0].quantity === 1) {
-                      itemsList = `📦 *Producto:* ${effectiveCart[0].packageItem.name}\n`;
-                    } else {
-                      itemsList =
-                        `🛒 *DETALLE DEL PEDIDO (${cartTotals.itemCount} unidades):*\n` +
-                        effectiveCart
-                          .map(
-                            (item) =>
-                              `• ${item.quantity}x ${item.packageItem.name} - ${formatBs(
-                                item.packageItem.priceNumeric * item.quantity
-                              )} (Ref: ${formatUsd(item.packageItem.priceUsd * item.quantity)})`
-                          )
-                          .join('\n') +
-                        `\n━━━━━━━━━━━━━━━━━━━━\n📦 *Total Artículos:* ${cartTotals.itemCount} unidades\n`;
-                    }
-
-                    let mensaje = 
-                      `⚡ *NUEVA RECARGA - DEATH ZONE* ⚡\n\n` +
-                      `🎮 *Juego:* Blood Strike\n` +
-                      `🆔 *User ID:* ${playerId.trim()}${playerNickname ? ` (${playerNickname})` : ''}${isVerified ? ' (Verificado ✓)' : ''}\n` +
-                      (playerNickname ? `👤 *Jugador:* ${playerNickname}\n` : '') +
-                      itemsList +
-                      `🔢 *N° Referencia:* ${referenceNumber.trim()}\n`;
-
-                    if (appliedCoupon) {
-                      mensaje += `🏷️ *Cupón Aplicado:* ${appliedCoupon.code} (-${appliedCoupon.percent}%)\n`;
-                      mensaje += `💰 *Monto Total:* ${cartTotals.formattedTotalBs} (${cartTotals.formattedTotalUsd})\n`;
-                    } else {
-                      mensaje += `💰 *Monto Total:* ${cartTotals.formattedTotalBs} (${cartTotals.formattedTotalUsd})\n`;
-                    }
-
-                    mensaje += `\n📌 *Estado:* Comprobante registrado. Listo para verificación y entrega.`;
-
-                    const encodedText = encodeURIComponent(mensaje);
-                    window.open(`https://wa.me/${WHATSAPP_NUMBER}?text=${encodedText}`, '_blank');
-                  }}
+                  onClick={handleOpenWhatsAppSend}
                   className="px-3.5 py-2 rounded-xl font-['Oswald'] uppercase tracking-wider text-xs font-bold transition-all flex items-center gap-1.5 shadow-md bg-emerald-500 active:bg-emerald-400 text-black shadow-emerald-500/30 cursor-pointer"
                 >
                   <MessageSquareText className="w-3.5 h-3.5" />

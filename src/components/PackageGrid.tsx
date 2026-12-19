@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { PackageCategory, PackageItem, CartItem } from '../types';
 import { PACKAGES, calculateEffectivePrice, getPackageCartLimit } from '../data/packages';
 import { Search, Tag, Sparkles, ShoppingCart, Plus, Minus, ArrowRight } from 'lucide-react';
@@ -31,18 +31,26 @@ export const PackageGrid: React.FC<PackageGridProps> = ({
 
   const totalCartUnits = cart.reduce((acc, curr) => acc + curr.quantity, 0);
 
-  const filteredPackages = PACKAGES.filter((pkg) => {
-    const matchesCategory = activeTab === 'all' || pkg.category === activeTab;
-    const matchesSearch =
-      pkg.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (pkg.amountLabel && pkg.amountLabel.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (pkg.description && pkg.description.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesCategory && matchesSearch;
-  });
+  const filteredPackages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return PACKAGES.filter((pkg) => {
+      const matchesCategory = activeTab === 'all' || pkg.category === activeTab;
+      if (!matchesCategory) return false;
+      if (!q) return true;
+      return (
+        pkg.name.toLowerCase().includes(q) ||
+        (pkg.amountLabel && pkg.amountLabel.toLowerCase().includes(q)) ||
+        (pkg.description && pkg.description.toLowerCase().includes(q))
+      );
+    });
+  }, [activeTab, searchQuery]);
 
-  const goldPackages = filteredPackages.filter((pkg) => pkg.category === 'gold');
-  const passPackages = filteredPackages.filter((pkg) => pkg.category === 'pass');
-  const otherPackages = filteredPackages.filter((pkg) => pkg.category !== 'gold' && pkg.category !== 'pass');
+  const goldPackages = useMemo(() => filteredPackages.filter((pkg) => pkg.category === 'gold'), [filteredPackages]);
+  const passPackages = useMemo(() => filteredPackages.filter((pkg) => pkg.category === 'pass'), [filteredPackages]);
+  const otherPackages = useMemo(
+    () => filteredPackages.filter((pkg) => pkg.category !== 'gold' && pkg.category !== 'pass'),
+    [filteredPackages]
+  );
 
   // SVG renderers matching the user's exact 3D sharp illustrations
   const renderGoldSvg = (id: string) => {
@@ -454,7 +462,7 @@ export const PackageGrid: React.FC<PackageGridProps> = ({
               height="95"
               loading="lazy"
               decoding="async"
-              fetchPriority="high"
+              fetchPriority="low"
               referrerPolicy="no-referrer"
               className={`max-h-full max-w-[150px] sm:max-w-[170px] object-contain rounded-lg transition-transform duration-300 hover:scale-105 ${
                 isPremium

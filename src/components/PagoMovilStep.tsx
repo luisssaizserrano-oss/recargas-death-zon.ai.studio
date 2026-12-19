@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { PackageItem, CartItem } from '../types';
+import React, { useState, useMemo } from 'react';
+import { PackageItem, CartItem, ReceiptData } from '../types';
 import { PAYMENT_DETAILS, calculateCartTotals } from '../data/packages';
-import { CreditCard, Copy, Check, Building2, Phone, FileText, Hash, AlertCircle, ShieldCheck, ArrowRight, ShoppingCart, Camera, Upload, CheckCircle2, Trash2 } from 'lucide-react';
+import { copyTextSafely, isValidReference, processReceiptImage } from '../utils/receiptShare';
+import { CreditCard, Copy, Check, Building2, Phone, FileText, Hash, AlertCircle, ArrowRight, ShoppingCart, Camera, Upload, CheckCircle2, Trash2, Loader2, Eye } from 'lucide-react';
 
 interface PagoMovilStepProps {
   playerId: string;
@@ -10,6 +11,8 @@ interface PagoMovilStepProps {
   cart?: CartItem[];
   referenceNumber: string;
   setReferenceNumber: (ref: string) => void;
+  receipt: ReceiptData | null;
+  onReceiptChange: (receipt: ReceiptData | null) => void;
   appliedCoupon: { code: string; percent: number } | null;
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
   stepNumber?: number;
@@ -17,53 +20,49 @@ interface PagoMovilStepProps {
 }
 
 export const PagoMovilStep: React.FC<PagoMovilStepProps> = ({
-  playerId,
   selectedPackage,
   cart = [],
   referenceNumber,
   setReferenceNumber,
+  receipt,
+  onReceiptChange,
   appliedCoupon,
   onToast,
   stepNumber = 3,
   onOpenCart,
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [receiptFile, setReceiptFile] = useState<File | null>(null);
-  const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
+  const [isProcessingReceipt, setIsProcessingReceipt] = useState(false);
+  const [showFullPreview, setShowFullPreview] = useState(false);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setReceiptFile(file);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setReceiptPreview(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-      onToast('Captura de pago cargada correctamente', 'success');
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    // Permitir volver a seleccionar el mismo archivo si el usuario lo quita
+    e.target.value = '';
+    if (!file) return;
+
+    setIsProcessingReceipt(true);
+    try {
+      const processed = await processReceiptImage(file);
+      onReceiptChange(processed);
+      onToast(`Captura lista (${processed.sizeLabel}). Se incluirá al enviar por WhatsApp.`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo cargar la captura.';
+      onToast(msg, 'error');
+    } finally {
+      setIsProcessingReceipt(false);
     }
   };
 
-  const copyToClipboard = (text: string, label: string) => {
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard
-        .writeText(text)
-        .then(() => {
-          setCopiedField(label);
-          onToast(`¡${label} copiado!`, 'success');
-          setTimeout(() => setCopiedField(null), 2000);
-        })
-        .catch(() => {
-          fallbackCopy(text, label);
-        });
+  const copyToClipboard = async (text: string, label: string) => {
+    const ok = await copyTextSafely(text);
+    if (ok) {
+      setCopiedField(label);
+      onToast(`¡${label} copiado!`, 'success');
+      setTimeout(() => setCopiedField(null), 2000);
     } else {
-      fallbackCopy(text, label);
+      onToast(`No se pudo copiar ${label}.`, 'error');
     }
-  };
-
-  const fallbackCopy = (text: string, label: string) => {
-    prompt(`Copia el dato de ${label}:`, text);
-    onToast(`Dato de ${label} mostrado para copiar`, 'info');
   };
 
   const copyAllPaymentData = () => {
@@ -71,18 +70,17 @@ export const PagoMovilStep: React.FC<PagoMovilStepProps> = ({
     copyToClipboard(fullText, 'Datos de Pago Móvil');
   };
 
-  const effectiveCart: CartItem[] =
-    cart && cart.length > 0
-      ? cart
-      : selectedPackage
-      ? [{ packageItem: selectedPackage, quantity: 1 }]
-      : [];
+  const effectiveCart = useMemo<CartItem[]>(() => {
+    if (cart && cart.length > 0) return cart;
+    if (selectedPackage) return [{ packageItem: selectedPackage, quantity: 1 }];
+    return [];
+  }, [cart, selectedPackage]);
 
   const discountPercent = appliedCoupon ? appliedCoupon.percent : 0;
-  const totals = calculateCartTotals(effectiveCart, discountPercent);
+  const totals = useMemo(() => calculateCartTotals(effectiveCart, discountPercent), [effectiveCart, discountPercent]);
   const hasItems = effectiveCart.length > 0;
 
-  const isRefValid = referenceNumber.trim().length === 6 && /^\d{6}$/.test(referenceNumber.trim());
+  const isRefValid = isValidReference(referenceNumber);
 
   return (
     <section id={`step-${stepNumber}`} className="bg-[#09111f]/90 backdrop-blur-md border border-cyan-500/20 rounded-2xl p-3 sm:p-5 shadow-2xl space-y-3 sm:space-y-4 scroll-mt-20">
@@ -257,63 +255,100 @@ export const PagoMovilStep: React.FC<PagoMovilStepProps> = ({
       </div>
 
       {/* CAPTURA DE PAGO (COMPROBANTE) */}
-      <div className="pt-1">
-        <label 
-          htmlFor="receipt-upload" 
-          className="block text-xs font-semibold text-slate-200 uppercase tracking-wider mb-1 flex items-center justify-between"
+      <div className="pt-1 space-y-2">
+        <label
+          htmlFor="receipt-upload"
+          className="block text-xs font-semibold text-slate-200 uppercase tracking-wider flex items-center justify-between"
         >
           <span className="flex items-center gap-1.5 text-cyan-300">
             <Camera className="w-3.5 h-3.5 text-cyan-400" />
-            Captura de Pago (Opcional)
+            Captura de Pago (Comprobante)
           </span>
-          <span className="text-[10px] text-slate-400 font-medium">
-            Foto del comprobante
+          <span className="text-[10px] text-emerald-300 font-medium">
+            Optimizada para WhatsApp
           </span>
         </label>
 
-        {receiptPreview ? (
-          <div className="relative bg-[#040812] border border-emerald-500/60 rounded-xl p-3 flex items-center justify-between gap-3 shadow-md shadow-emerald-500/10">
-            <div className="flex items-center gap-3 overflow-hidden">
-              <img 
-                src={receiptPreview} 
-                alt="Captura de Pago" 
-                className="w-12 h-12 object-cover rounded-lg border border-emerald-500/40 shrink-0" 
-              />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-emerald-400 font-bold text-xs">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Captura Cargada</span>
+        {receipt ? (
+          <div className="space-y-2">
+            <div className="relative bg-[#040812] border border-emerald-500/60 rounded-xl p-3 flex items-center justify-between gap-3 shadow-md shadow-emerald-500/10">
+              <div className="flex items-center gap-3 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowFullPreview((prev) => !prev)}
+                  className="relative w-12 h-12 rounded-lg border border-emerald-500/40 shrink-0 overflow-hidden cursor-pointer group"
+                  title="Ver captura completa"
+                  aria-label="Ver captura completa"
+                >
+                  <img
+                    src={receipt.previewUrl}
+                    alt="Captura de Pago"
+                    className="w-full h-full object-cover"
+                  />
+                  <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                    <Eye className="w-4 h-4 text-white" />
+                  </span>
+                </button>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-emerald-400 font-bold text-xs">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Captura Lista</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 truncate font-mono">
+                    {receipt.originalName} ({receipt.sizeLabel})
+                  </p>
+                  <p className="text-[10px] text-cyan-300">
+                    Al enviar por WhatsApp podrás enviarla o pegarla en 1 toque.
+                  </p>
                 </div>
-                <p className="text-[11px] text-slate-300 truncate font-mono">
-                  {receiptFile ? receiptFile.name : 'comprobante_pago.png'}
-                </p>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFullPreview(false);
+                  onReceiptChange(null);
+                  onToast('Captura eliminada', 'info');
+                }}
+                className="p-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/50 rounded-lg transition-colors shrink-0 cursor-pointer"
+                title="Quitar captura"
+                aria-label="Quitar captura de pago"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setReceiptFile(null);
-                setReceiptPreview(null);
-              }}
-              className="p-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/50 rounded-lg transition-colors shrink-0"
-              title="Quitar captura"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+
+            {showFullPreview && (
+              <div className="bg-[#040812] border border-slate-700/80 rounded-xl p-2 flex flex-col items-center gap-1.5">
+                <img
+                  src={receipt.previewUrl}
+                  alt="Vista ampliada del comprobante"
+                  className="max-h-72 w-auto rounded-lg object-contain"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowFullPreview(false)}
+                  className="text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                >
+                  Ocultar vista previa
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <label
             htmlFor="receipt-upload"
-            className="flex flex-col items-center justify-center p-3 bg-[#040812] hover:bg-[#060e1f] border border-dashed border-slate-700/80 hover:border-cyan-400 rounded-xl cursor-pointer transition-all text-center space-y-1 group"
+            className={`flex flex-col items-center justify-center p-3 bg-[#040812] hover:bg-[#060e1f] border border-dashed border-slate-700/80 hover:border-cyan-400 rounded-xl cursor-pointer transition-colors text-center space-y-1 group ${
+              isProcessingReceipt ? 'opacity-70 pointer-events-none' : ''
+            }`}
           >
             <div className="w-8 h-8 rounded-full bg-slate-800/80 group-hover:bg-cyan-500/10 border border-slate-700 group-hover:border-cyan-500/40 flex items-center justify-center text-slate-300 group-hover:text-cyan-300 transition-colors">
-              <Upload className="w-3.5 h-3.5" />
+              {isProcessingReceipt ? <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" /> : <Upload className="w-3.5 h-3.5" />}
             </div>
             <div>
               <p className="text-xs font-medium text-slate-300 group-hover:text-cyan-300 transition-colors">
-                Adjuntar captura de tu comprobante
+                {isProcessingReceipt ? 'Optimizando captura...' : 'Adjuntar captura de tu comprobante'}
               </p>
-              <p className="text-[10px] text-slate-300">Imagen PNG, JPG o WEBP</p>
+              <p className="text-[10px] text-slate-400">PNG, JPG o WEBP • Se comprime automáticamente</p>
             </div>
             <input
               type="file"

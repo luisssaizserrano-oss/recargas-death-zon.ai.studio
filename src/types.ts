@@ -43,6 +43,14 @@ export interface OrderState {
   receiptImage: string | null;
 }
 
+export interface ReceiptData {
+  file: File;
+  previewUrl: string;
+  pngBlob: Blob;
+  originalName: string;
+  sizeLabel: string;
+}
+
 export interface CartItem {
   packageItem: PackageItem;
   quantity: number;
